@@ -1,0 +1,327 @@
+---
+title: "Final Project"
+author: "Aviva Kahlon, DACSS 790N"
+format: html
+editor: visual
+---
+
+### **Ideological Homophily and Structural Processes in Political Retweet Networks**
+
+#### **Introduction**
+
+This project investigates the structural and ideological factors that shape retweet behavior in political social networks. Drawing on exponential random graph models (ERGMs), I test four hypotheses: that users preferentially retweet others who share their political ideology (ideological homophily), that retweet relationships tend to be reciprocal, that retweeting clusters into triadic structures, and that highly retweeted users attract disproportionate attention.
+
+The data come from a political retweet network collected around the 2010 U.S. midterm elections, a period of heightened political engagement on Twitter.
+
+```{r}
+#| message: false
+#| warning: false
+
+setwd("~/Desktop/DACSS 790N/soc-political-retweet")
+
+library(ergm)
+library(network)
+library(sna)
+
+edges <- read.csv("soc-political-retweet.edges", header=FALSE)
+colnames(edges) <- c("from", "to", "timestamp")
+
+labels <- read.csv("soc-political-retweet.node_labels", header=FALSE)
+colnames(labels) <- c("node_id", "ideology")
+```
+
+#### **Data and Network Description**
+
+This study uses a publicly available political retweet dataset from the Network Data Repository (Rossi and Ahmed, 2015). The full dataset contains **61,157 directed retweet interactions** among **18,470 users**, collected between September 14 and November 1, 2010, covering the lead-up to the 2010 U.S. midterm elections. Each node is labeled with a political ideology: 1 (right-leaning) or 2 (left-leaning).
+
+The following descriptives summarize the full dataset before any subsetting.
+
+```{r}
+# Full network descriptives
+cat("Total nodes:", nrow(labels), "\n")
+cat("Total edges:", nrow(edges), "\n")
+cat("Right-leaning users (1):", sum(labels$ideology == 1), "\n")
+cat("Left-leaning users (2):", sum(labels$ideology == 2), "\n")
+cat("Date range:\n")
+cat(" Earliest:", format(as.POSIXct(min(edges$timestamp), origin="1970-01-01")), "\n")
+cat(" Latest:", format(as.POSIXct(max(edges$timestamp), origin="1970-01-01")), "\n")
+
+# Degree distribution
+out_deg <- table(edges$from)
+in_deg <- table(edges$to)
+cat("Max retweets sent:", max(out_deg), "\n")
+cat("Max retweets received:", max(in_deg), "\n")
+cat("Mean retweets sent:", round(mean(out_deg), 2), "\n")
+cat("Mean retweets received:", round(mean(in_deg), 2), "\n")
+```
+
+Of the 18,470 users, **7,115 are right-leaning** and **11,355 are left-leaning**. The maximum number of retweets sent by a single user was 916, while the maximum received was 379, suggesting the presence of highly active users and influential accounts. Mean retweets sent (9.73) and received (4.08) indicate considerable skew in participation, consistent with power-law degree distributions typical of online political networks.
+
+```{r}
+# Building full network object first for descriptives
+all_edges <- unique(edges[, c("from", "to")])
+net_full <- network(all_edges, directed=TRUE)
+
+# Adding ideology
+node_ids_full <- as.character(network.vertex.names(net_full))
+ideology_map <- setNames(labels$ideology, as.character(labels$node_id))
+net_full %v% "ideology" <- as.numeric(ideology_map[node_ids_full])
+
+# Network summary
+summary(net_full, print.adj=FALSE)
+cat("Network density:", network.density(net_full), "\n")
+cat("Is directed:", is.directed(net_full), "\n")
+cat("Number of nodes:", network.size(net_full), "\n")
+cat("Number of edges:", network.edgecount(net_full), "\n")
+```
+
+The network object confirms 18,470 vertices and 48,365 unique directed edges. The network is recognized as directed with no loops or multiple edges. Density is 0.000142, meaning only about 0.01% of all possible retweet ties are actually present, which is typical for large sparse social media networks. The ideology attribute is successfully attached to all nodes, with a mean of 1.62 reflecting the slightly larger share of left-leaning users in the dataset.
+
+```{r}
+# Subsetting to active users (10+ interactions) for ERGM estimation
+# Time frame: full dataset covers September 14 to November 1, 2010
+# This subnetwork retains the same time frame but filters to active users only
+
+active_nodes2 <- names(which(table(c(edges$from, edges$to)) >= 10))
+sub_edges2 <- unique(edges[edges$from %in% active_nodes2 & edges$to %in% active_nodes2, c("from","to")])
+
+cat("Time frame: September 14 to November 1, 2010\n")
+cat("Subnetwork nodes:", length(active_nodes2), "\n")
+cat("Subnetwork edges:", nrow(sub_edges2), "\n")
+
+# Building network object
+net2 <- network(sub_edges2, directed=TRUE)
+
+# Adding ideology
+node_ids2 <- as.character(network.vertex.names(net2))
+net2 %v% "ideology" <- as.numeric(ideology_map[node_ids2])
+
+# Confirming network structure
+summary(net2, print.adj=FALSE)
+```
+
+#### **Analytic Subnetwork**
+
+For ERGM estimation, I subset the full network to users with at least 10 retweet interactions. This threshold retains the most substantively active users while keeping the model computationally feasible. The subnetwork covers the same time frame as the full dataset, September 14 to November 1, 2010, which spans the weeks leading up to the 2010 U.S. midterm elections. Restricting to this pre-election window is a deliberate choice: including post-election ties would introduce uncertainty about what is driving tie formation, since electoral outcomes could reshape who users engage with. By focusing on the pre-election period, I can more cleanly attribute retweet patterns to ideological alignment and structural network processes rather than reactive post-election behavior.
+
+The subnetwork contains 2,163 nodes and 21,998 directed edges. Density increases to 0.0047 compared to the full network, which is expected since filtering to active users removes peripheral nodes and concentrates the network around its core. The ideology mean of 1.44 reflects a roughly even split between right and left leaning users in this active subnetwork, slightly more balanced than the full dataset.
+
+#### **Operationalizing Ideology**
+
+A key methodological decision in this project is how to measure political ideology from social media data. I considered three approaches. The first is using explicit profile or post-level indicators like political hashtags or bio keywords, which is intuitive but unreliable since many users do not signal ideology openly and hashtag usage can be inconsistent. The second is text analysis of tweet content such as sentiment analysis or keyword classification, which is more thorough but resource-intensive and prone to misclassification when political language is sarcastic or ambiguous. The third, which I adopted, uses pre-coded node labels derived from users' retweet behavior toward known political actors. This approach is well established in the literature (Conover et al., 2011) and better suited to this dataset since tweet text is not available but retweet records are complete. Retweeting is an active act of amplification, making it a stronger behavioral signal of political affiliation than passive indicators.
+
+The main limitation is that a binary left/right label flattens ideological variation. Users on opposite ends of the spectrum are treated identically to moderate partisans. In future work, continuous ideology scores or hashtag-based validation could triangulate these labels.
+
+#### **Exponential Random Graph Models (ERGMs)**
+
+I estimate a series of nested ERGMs, building from a simple null model toward a fuller specification. This stepwise approach allows me to assess the independent contribution of each term and to evaluate whether my theoretical predictors explain network structure beyond baseline density. The null model serves as a reference point: it contains only an edges term, which captures the overall probability of tie formation without any structural or attribute-based predictors. Each subsequent model adds terms corresponding to my hypotheses, allowing me to see how model fit improves as theoretically motivated predictors are included.
+
+All models are estimated using the `ergm` package in R.
+
+```{r}
+# ERGM Model 0: Null model (edges only)
+# This is the baseline - captures only the overall density of the network
+# We expect a negative coefficient reflecting the sparsity of the network
+model0 <- ergm(net2 ~ edges)
+summary(model0)
+```
+
+The null model returns an edges coefficient of **-5.35 (p \< .001)**, confirming that ties are rare overall, which is expected given the low network density. The **AIC of 279,684** serves as our baseline for comparing subsequent models. On its own this model tells us nothing about why ties form, only **that they are sparse**.
+
+The next step is to add structural and attribute-based terms corresponding to our hypotheses.
+
+```{r}
+# ERGM Model 1: Adding reciprocity (H2)
+model1 <- ergm(net2 ~ edges + mutual,
+               control = control.ergm(MCMC.samplesize = 1000,
+                                      MCMC.burnin = 1000,
+                                      MCMLE.maxit = 20))
+summary(model1)
+```
+
+Adding reciprocity improves model fit, with **AIC dropping from 279,684 to 279,260**. The mutual coefficient is positive and highly significant (b = 1.64, p \< .001), indicating that users are more likely to retweet someone who has retweeted them. This supports H2 and suggests that retweet relationships are not purely one-directional but involve meaningful back-and-forth engagement between users.
+
+```{r}
+# ERGM Model 2: Adding ideological homophily (H1)
+# nodematch tests whether users preferentially retweet others of the same ideology
+# This is the core hypothesis of the project
+model2 <- ergm(net2 ~ edges + mutual + nodematch("ideology"),
+               control = control.ergm(MCMC.samplesize = 1000,
+                                      MCMC.burnin = 1000,
+                                      MCMLE.maxit = 20))
+summary(model2)
+```
+
+Adding ideological homophily produces a dramatic improvement in model fit, with **AIC dropping from 279,260 to 253,904**, a reduction of over 25,000 points. The nodematch.ideology coefficient is large, positive, and highly significant **(b = 3.81, p \< .001**), indicating that **users are far more likely to retweet others who share their political ideology**. Exponentiating this coefficient (e\^3.81 = approximately 45) suggests the **odds of a retweet tie between same-ideology users are about 45 times higher than between users of opposing ideologies**, holding other terms constant. This strongly supports H1. Notably, the mutual coefficient remains significant (b = 0.99, p \< .001) even after controlling for ideology, suggesting reciprocity is a genuine structural tendency independent of ideological alignment.
+
+#### **A note on model complexity**
+
+Two additional terms were attempted in the modeling process. **A popularity effect (gwidegree)** was included to test H4, and a **triadic closure term (GWESP)** was included to test H3. Both failed to converge within a reasonable time despite reducing MCMC sample sizes and iteration limits. This is a known computational challenge with geometrically weighted terms in larger directed networks. Given these constraints, the final model specification retains the three terms that did converge: edges, mutual, and nodematch on ideology. H3 and H4 remain theoretically motivated and represent a clear direction for future work with greater computational resources or a smaller network subset.
+
+```{r}
+library(tergm)
+```
+
+```{r}
+# Splitting data at October 15 2010 as midpoint
+oct15 <- as.numeric(as.POSIXct("2010-10-15", origin="1970-01-01"))
+
+# Early period: Sep 14 to Oct 15
+early_edges <- unique(edges[edges$timestamp <= oct15 & 
+                            edges$from %in% active_nodes2 & 
+                            edges$to %in% active_nodes2, c("from","to")])
+
+# Late period: Oct 16 to Nov 1
+late_edges <- unique(edges[edges$timestamp > oct15 & 
+                           edges$from %in% active_nodes2 & 
+                           edges$to %in% active_nodes2, c("from","to")])
+
+cat("Early period edges:", nrow(early_edges), "\n")
+cat("Late period edges:", nrow(late_edges), "\n")
+
+# Rebuilding both networks with identical vertex set
+net_early <- network.initialize(length(active_nodes2), directed=TRUE)
+network.vertex.names(net_early) <- active_nodes2
+net_early <- add.edges(net_early, 
+                       match(early_edges$from, active_nodes2),
+                       match(early_edges$to, active_nodes2))
+
+net_late <- network.initialize(length(active_nodes2), directed=TRUE)
+network.vertex.names(net_late) <- active_nodes2
+net_late <- add.edges(net_late,
+                      match(late_edges$from, active_nodes2),
+                      match(late_edges$to, active_nodes2))
+
+# Adding ideology to both
+net_early %v% "ideology" <- as.numeric(ideology_map[active_nodes2])
+net_late %v% "ideology" <- as.numeric(ideology_map[active_nodes2])
+
+cat("Early network nodes:", network.size(net_early), "\n")
+cat("Late network nodes:", network.size(net_late), "\n")
+cat("Same size:", network.size(net_early) == network.size(net_late), "\n")
+```
+
+```{r}
+# STERGM was estimated interactively and saved to avoid degeneracy during rendering
+# The code below shows exactly how it was estimated:
+#
+# stergm_model <- stergm(list(net_early, net_late),
+#                        formation = ~ edges + mutual + nodematch("ideology"),
+#                        dissolution = ~ edges + mutual + nodematch("ideology"),
+#                        estimate = "CMLE")
+#
+# saveRDS(stergm_model, "~/Desktop/DACSS 790N/soc-political-retweet/stergm_model.rds")
+
+# Loading saved model:
+stergm_model <- readRDS("~/Desktop/DACSS 790N/soc-political-retweet/stergm_model.rds")
+summary(stergm_model)
+```
+
+#### **Separable Temporal ERGM (STERGM)**
+
+To address the temporal structure of the data, I estimated a STERGM using the `tergm` package, splitting the observation window at October 15, 2010 into an early period (September 14 to October 15) and a late period (October 16 to November 1). STERGMs model tie formation and persistence separately, allowing us to distinguish between factors that drive new ties from those that maintain existing ones.
+
+Results show that ideological homophily significantly predicts both tie formation (b = 3.82, p \< .001) and tie persistence (b = 0.74, p \< .001), though the effect is considerably stronger for formation than persistence. This suggests that ideology plays a larger role in determining who users initially choose to retweet than in whether those retweet relationships continue over time. Reciprocity similarly predicts both formation (b = 0.77, p \< .001) and persistence (b = 1.87, p \< .001), with a notably stronger effect on persistence, indicating that mutual retweet relationships are especially stable over time.
+
+#### **Discussion**
+
+This project set out to examine the structural and ideological factors shaping retweet behavior in a political network collected around the 2010 U.S. midterm elections. Across a series of nested ERGMs and a STERGM, the results consistently support two core hypotheses.
+
+**H1, ideological homophily**, receives the strongest support. Users are approximately 45 times more likely to retweet someone who shares their political ideology than someone who does not, holding other factors constant. This finding is consistent with a large body of research on political polarization and echo chambers in online networks, and suggests that Twitter's retweet network in 2010 was already highly segregated along partisan lines.
+
+**H2, reciprocity**, is also supported. Users tend to retweet accounts that have retweeted them, suggesting that retweet relationships involve genuine mutual engagement rather than purely one-directional information diffusion. The STERGM results add nuance here: reciprocal ties are especially stable over time, meaning that once two users establish a mutual retweet relationship it is likely to persist.
+
+**H3 and H4, triadic closure and popularity effects,** could not be fully tested due to computational constraints with **GWESP** and **gwidegree** terms. These remain important theoretical predictions and represent a clear direction for future work.
+
+The **STERGM** results offer an additional contribution beyond the static ERGMs. By separating tie formation from persistence, they reveal that ideology is more important for initiating new retweet relationships than for maintaining existing ones. This distinction has implications for understanding how political echo chambers form and solidify over time.
+
+#### **Limitations**
+
+Several limitations should be noted. First, the binary ideology label flattens ideological variation and treats all left or right leaning users as equivalent. Second, subsetting to users with 10 or more interactions overrepresents highly engaged partisan users. Third, the STERGM time split at October 15 is somewhat arbitrary and a different cutpoint could yield different results. Fourth, ERGM results reflect associations rather than causal relationships.
+
+#### **Conclusion**
+
+This project finds strong evidence that ideological homophily and reciprocity structure political retweet networks, with ideology playing a particularly powerful role in both the formation and persistence of retweet ties. These findings contribute to our understanding of political communication on social media and suggest that partisan clustering in online networks is driven not only by who users choose to follow but by the active behavioral choices involved in retweeting.
+
+#### **References**
+
+Conover, Michael D., Bruno Gonçalves, Alessandro Flammini, and Filippo Menczer. 2011. Political polarization on Twitter. Proceedings of the International AAAI Conference on Web and Social Media.
+
+Rossi, Ryan A. and Nesreen K. Ahmed. 2015. The Network Data Repository with Interactive Graph Analytics and Visualization. AAAI. http://networkrepository.com
+
+#### **Visulaizations**
+
+```{r}
+# Create visualization subnetwork
+active_viz <- names(which(table(c(edges$from, edges$to)) >= 25))
+sub_viz <- unique(edges[edges$from %in% active_viz & edges$to %in% active_viz, c("from","to")])
+
+net_viz <- network(sub_viz, directed=TRUE)
+node_ids_viz <- as.character(network.vertex.names(net_viz))
+net_viz %v% "ideology" <- as.numeric(ideology_map[node_ids_viz])
+
+node_colors_viz <- ifelse(net_viz %v% "ideology" == 1, "#E63946", "#457B9D")
+library(igraph)
+
+# Build igraph object from the viz subnetwork
+g_viz <- graph_from_data_frame(sub_viz, directed=TRUE)
+
+# Add ideology colors
+V(g_viz)$ideology <- as.numeric(ideology_map[V(g_viz)$name])
+V(g_viz)$color <- ifelse(V(g_viz)$ideology == 1, "#E63946", "#457B9D")
+
+# Size by in-degree
+V(g_viz)$size <- 3 + 5 * degree(g_viz, mode="in") / max(degree(g_viz, mode="in"))
+
+# Plot
+set.seed(123)
+plot(g_viz,
+     layout = layout_with_fr(g_viz, niter=1000),
+     vertex.color = V(g_viz)$color,
+     vertex.size = V(g_viz)$size,
+     vertex.label = NA,
+     edge.arrow.size = 0.15,
+     edge.color = adjustcolor("grey60", alpha=0.5),
+     main = "Political Retweet Network\nRed = Right-leaning, Blue = Left-leaning")
+```
+
+```{r}
+library(ggplot2)
+# Degree distribution plot
+in_deg_df <- data.frame(degree = as.numeric(in_deg), type = "In-degree (retweets received)")
+out_deg_df <- data.frame(degree = as.numeric(out_deg), type = "Out-degree (retweets sent)")
+deg_df <- rbind(in_deg_df, out_deg_df)
+
+ggplot(deg_df, aes(x = degree, fill = type)) +
+  geom_histogram(bins = 40, color = "white", alpha = 0.8) +
+  facet_wrap(~type, scales = "free") +
+  scale_fill_manual(values = c("#457B9D", "#E63946")) +
+  labs(title = "Degree Distribution of Political Retweet Network",
+       x = "Degree", y = "Count") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        plot.title = element_text(hjust = 0.5, size = 13))
+```
+
+```{r}
+library(kableExtra)
+
+model_table <- data.frame(
+  Term = c("Edges", "Mutual", "Nodematch (Ideology)", "AIC", "BIC"),
+  "Null Model" = c("-5.35***", "-", "-", "279,684", "279,697"),
+  "Model 1" = c("-5.37***", "1.65***", "-", "279,263", "279,290"),
+  "Model 2" = c("-8.52***", "0.99***", "3.82***", "253,904", "253,944"),
+  check.names = FALSE
+)
+
+kable(model_table, 
+      caption = "Nested ERGM Results",
+      align = c("l", "c", "c", "c"),
+      col.names = c("Term", "Null Model", "Model 1 (Reciprocity)", "Model 2 (Homophily)")) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"),
+                full_width = FALSE,
+                font_size = 14) %>%
+  row_spec(0, bold = TRUE, background = "#2C3E50", color = "white") %>%
+  row_spec(4:5, italic = TRUE) %>%
+  column_spec(1, bold = TRUE)
+```
